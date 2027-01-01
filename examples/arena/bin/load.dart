@@ -27,6 +27,7 @@ Future<void> main(List<String> args) async {
     final session = await connectSession(
       await connectWebSocket(Uri.parse('ws://${lobby.host}:$port')),
       schemaHash: arenaRegistry().schemaHash,
+      schemaParts: arenaRegistry().schemaParts,
     );
     bots.add(ReplicationClient(registry: arenaRegistry(), session: session));
   }

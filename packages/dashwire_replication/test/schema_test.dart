@@ -134,6 +134,41 @@ void main() {
       final b = ReplicaRegistry()..register(_CoarseDot.new);
       expect(a.schemaHash, isNot(b.schemaHash));
     });
+
+    test('parts list every field and rpc of every type', () {
+      final parts = testRegistry().schemaParts;
+      expect(parts.keys, containsAll(['player', 'dot']));
+      expect(parts['dot']!.keys, ['position']);
+      expect(
+        parts['player']!.keys,
+        containsAll(['kind', 'name', 'position', 'rpc.fire', 'rpc.boom']),
+      );
+    });
+
+    test('a room tells a client which field its build differs in', () async {
+      final server = ReplicaRegistry()
+        ..register(DotReplica.new)
+        ..register(PlayerReplica.new);
+      final client = ReplicaRegistry()..register(_CoarseDot.new);
+      final room = Room(registry: server);
+      final (clientEnd, serverEnd) = LoopbackConnection.pair();
+      final admitted = room.admit(serverEnd);
+      await expectLater(
+        connectSession(
+          clientEnd,
+          schemaHash: client.schemaHash,
+          schemaParts: client.schemaParts,
+        ),
+        throwsA(
+          isA<SessionRejected>().having((e) => e.differences, 'differences', [
+            "'dot.position' differs",
+            "'player' is only on the server",
+          ]),
+        ),
+      );
+      expect(await admitted, isNull);
+      await room.stop();
+    });
   });
 }
 
