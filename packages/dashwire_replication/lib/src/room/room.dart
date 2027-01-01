@@ -15,6 +15,7 @@ final class Room {
     this.tickRate = 30,
     HostConfig config = const HostConfig(),
     FutureOr<bool> Function(Uint8List token)? verifyToken,
+    Duration resumeWindow = const Duration(seconds: 30),
     this.onTick,
     this.onJoin,
     this.onLeave,
@@ -27,6 +28,7 @@ final class Room {
       tickRate: tickRate,
       currentTick: () => _loop.tick,
       verifyToken: verifyToken,
+      resumeWindow: resumeWindow,
     );
   }
 
@@ -43,6 +45,10 @@ final class Room {
   /// flushes.
   final void Function(int tick)? onTick;
 
+  /// Runs when a client joins. A client that dropped and came back inside
+  /// the resume window joins again with its earlier peer id and
+  /// [Session.resumed] set, after [onLeave] ran for the session it lost. It
+  /// owns again whatever of its replicas the room kept.
   final void Function(Session session)? onJoin;
   final void Function(Session session)? onLeave;
 

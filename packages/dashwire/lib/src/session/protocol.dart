@@ -11,10 +11,14 @@ import '../wire/byte_writer.dart';
 
 /// Frame kind, the first byte of every session payload.
 abstract final class FrameKind {
-  /// Client hello, varint protocol version, u32 schema hash, token bytes.
+  /// Client hello, varint protocol version, u32 schema hash, auth token
+  /// bytes, then the resume token bytes of an earlier session (empty for a
+  /// first connection).
   static const int hello = 1;
 
-  /// Server accept, varint peer id, tick rate, server tick, server micros.
+  /// Server accept, varint peer id, tick rate, server tick, server micros,
+  /// then this session's resume token bytes and a u8 that is 1 when the
+  /// client got its earlier peer id back.
   static const int accept = 2;
 
   /// Server reject, u8 [RejectCode], reason string, then the server's schema
@@ -39,8 +43,43 @@ abstract final class RejectCode {
   static const int authFailed = 3;
 }
 
-/// Session protocol version, bumped on any frame-layout change.
+/// Session protocol version, bumped on any frame-layout change an older end
+/// could not read. Fields added at the end of a frame do not count, since
+/// an older reader stops before them.
 const int protocolVersion = 1;
+
+/// Encodes a [FrameKind.hello] frame.
+Uint8List encodeHello({
+  required int schemaHash,
+  required List<int> authToken,
+  required List<int> resumeToken,
+}) =>
+    (ByteWriter(48)
+          ..writeU8(FrameKind.hello)
+          ..writeVarUint(protocolVersion)
+          ..writeU32(schemaHash)
+          ..writeLengthPrefixedBytes(authToken)
+          ..writeLengthPrefixedBytes(resumeToken))
+        .toBytes();
+
+/// Encodes a [FrameKind.accept] frame.
+Uint8List encodeAccept({
+  required int peerId,
+  required int tickRate,
+  required int serverTick,
+  required int serverMicros,
+  required List<int> resumeToken,
+  required bool resumed,
+}) =>
+    (ByteWriter(48)
+          ..writeU8(FrameKind.accept)
+          ..writeVarUint(peerId)
+          ..writeVarUint(tickRate)
+          ..writeVarUint(serverTick)
+          ..writeVarUint(serverMicros)
+          ..writeLengthPrefixedBytes(resumeToken)
+          ..writeU8(resumed ? 1 : 0))
+        .toBytes();
 
 /// A schema broken into named groups of named hashes, a replica type and its
 /// fields say, so two ends whose schemas differ can say where.
