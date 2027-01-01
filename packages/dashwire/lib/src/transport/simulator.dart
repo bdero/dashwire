@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -126,6 +127,10 @@ final class SimulatorConnection implements WireConnection {
   int _lastReliableOutMicros = 0;
   int _lastReliableInMicros = 0;
 
+  /// Reliable deliveries not yet made, in send order, one queue a direction.
+  final Queue<void Function()> _reliableOut = Queue();
+  final Queue<void Function()> _reliableIn = Queue();
+
   @override
   bool get isOpen => _inner.isOpen;
 
@@ -176,10 +181,17 @@ final class SimulatorConnection implements WireConnection {
         at = _lastReliableInMicros = max(at, _lastReliableInMicros);
       }
     }
+    // Real timers round to the millisecond, so two of them set a few
+    // microseconds apart can fire in either order. Each reliable timer
+    // therefore makes the oldest delivery still waiting, not its own.
+    final Queue<void Function()>? inOrder = channel == Channel.reliable
+        ? (outbound ? _reliableOut : _reliableIn)
+        : null;
+    inOrder?.add(deliver);
     _pending++;
     void run() {
       _pending--;
-      deliver();
+      (inOrder?.removeFirst() ?? deliver)();
       if (_inboundDone && _pending == 0) _drainThenClose();
     }
 

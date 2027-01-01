@@ -40,6 +40,34 @@ void main() {
     await sub.cancel();
   });
 
+  test('reliable order holds when sends are spread over time', () async {
+    // Timers round to the millisecond, so sends a little apart used to be
+    // delivered out of order once jitter clamped them to the same time.
+    final (a, b) = LoopbackConnection.pair();
+    final sim = SimulatorConnection(
+      a,
+      const SimulatedConditions(
+        latency: Duration(milliseconds: 5),
+        jitter: Duration(milliseconds: 20),
+        seed: 3,
+      ),
+    );
+    final received = <int>[];
+    final sub = b.messages.listen(
+      (m) => received.add(m.payload[0] | m.payload[1] << 8),
+    );
+    final spread = Stopwatch()..start();
+    for (var i = 0; i < 400; i++) {
+      sim.send(Channel.reliable, Uint8List.fromList([i & 0xff, i >> 8]));
+      // Let a few microseconds pass between sends.
+      final until = spread.elapsedMicroseconds + 20;
+      while (spread.elapsedMicroseconds < until) {}
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(received, List.generate(400, (i) => i));
+    await sub.cancel();
+  });
+
   test('unreliable loss is applied at the configured rate', () async {
     final (a, b) = LoopbackConnection.pair();
     final sim = SimulatorConnection(
