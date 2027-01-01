@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../time/net_clock.dart';
 import 'transport.dart';
 
 /// Network conditions injected by [SimulatorConnection].
@@ -32,15 +33,78 @@ final class SimulatedConditions {
   final int seed;
 }
 
+/// Time for [SimulatorConnection]s that moves only when its owner says.
+///
+/// Deliveries wait until [advance] or [elapse] reaches them, so a test of a
+/// slow or lossy link takes no real time and gives the same result each run.
+/// A connection closed with deliveries pending finishes once they come due.
+final class ManualSimulatorClock {
+  int _nowMicros = 0;
+  int _scheduled = 0;
+
+  /// Pending deliveries, soonest first, ties in the order they were queued.
+  final List<(int, int, void Function())> _queue = [];
+
+  /// Microseconds this clock has been advanced. Has the [NowMicros] shape,
+  /// so a session or a [NetClock] can be given the same time.
+  int nowMicros() => _nowMicros;
+
+  void _schedule(int atMicros, void Function() callback) {
+    final entry = (atMicros, _scheduled++, callback);
+    var i = _queue.length;
+    while (i > 0 && _queue[i - 1].$1 > atMicros) {
+      i--;
+    }
+    _queue.insert(i, entry);
+  }
+
+  /// Moves time forward by [duration] and runs every delivery that came due.
+  ///
+  /// Stream listeners hear of a delivery only once the caller yields, so
+  /// anything they send in answer is timed from the end of this call. Use
+  /// [elapse] when that matters.
+  void advance(Duration duration) {
+    final target = _nowMicros + duration.inMicroseconds;
+    while (_queue.isNotEmpty && _queue.first.$1 <= target) {
+      final (at, _, callback) = _queue.removeAt(0);
+      if (at > _nowMicros) _nowMicros = at;
+      callback();
+    }
+    _nowMicros = target;
+  }
+
+  /// Advances by [duration] in [step]s, yielding to the event loop after
+  /// each so listeners run and their replies are timed from that step.
+  Future<void> elapse(
+    Duration duration, {
+    Duration step = const Duration(milliseconds: 1),
+  }) async {
+    assert(step > Duration.zero);
+    var left = duration.inMicroseconds;
+    while (left > 0) {
+      final micros = min(left, step.inMicroseconds);
+      advance(Duration(microseconds: micros));
+      left -= micros;
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+}
+
 /// Wraps a [WireConnection] and degrades it.
 ///
 /// Outbound sends and inbound deliveries are delayed by latency plus jitter;
 /// unreliable payloads are additionally dropped or duplicated. Reliable
 /// payloads are never lost and their ordering is preserved (delivery times
 /// are clamped monotonic), matching what a real reliable channel guarantees.
+///
+/// Delays run on real timers unless a [ManualSimulatorClock] is given.
 final class SimulatorConnection implements WireConnection {
-  SimulatorConnection(this._inner, this.conditions)
-    : _random = Random(conditions.seed) {
+  SimulatorConnection(
+    this._inner,
+    this.conditions, {
+    ManualSimulatorClock? clock,
+  }) : _clock = clock,
+       _random = Random(conditions.seed) {
     _sub = _inner.messages.listen(
       (message) => _schedule(message.channel, () {
         if (!_messages.isClosed) _messages.add(message);
@@ -52,6 +116,7 @@ final class SimulatorConnection implements WireConnection {
 
   final WireConnection _inner;
   final SimulatedConditions conditions;
+  final ManualSimulatorClock? _clock;
   final Random _random;
   final _messages = StreamController<NetMessage>();
   late final StreamSubscription<NetMessage> _sub;
@@ -60,10 +125,18 @@ final class SimulatorConnection implements WireConnection {
   final _done = Completer<void>();
   int _lastReliableOutMicros = 0;
   int _lastReliableInMicros = 0;
-  final _epoch = Stopwatch()..start();
 
   @override
   bool get isOpen => _inner.isOpen;
+
+  /// True only over a lossless wire with no loss, duplication, or jitter
+  /// configured, since jitter reorders unreliable payloads.
+  @override
+  bool get isLossless =>
+      _inner.isLossless &&
+      conditions.unreliableLoss == 0 &&
+      conditions.unreliableDuplicate == 0 &&
+      conditions.jitter == Duration.zero;
 
   @override
   Stream<NetMessage> get messages => _messages.stream;
@@ -93,7 +166,9 @@ final class SimulatorConnection implements WireConnection {
         _schedule(Channel.unreliable, deliver, outbound: outbound);
       }
     }
-    var at = _epoch.elapsedMicroseconds + _delayMicros();
+    final clock = _clock;
+    final now = clock?.nowMicros() ?? defaultNowMicros();
+    var at = now + _delayMicros();
     if (channel == Channel.reliable) {
       if (outbound) {
         at = _lastReliableOutMicros = max(at, _lastReliableOutMicros);
@@ -102,11 +177,17 @@ final class SimulatorConnection implements WireConnection {
       }
     }
     _pending++;
-    Timer(Duration(microseconds: at - _epoch.elapsedMicroseconds), () {
+    void run() {
       _pending--;
       deliver();
       if (_inboundDone && _pending == 0) _drainThenClose();
-    });
+    }
+
+    if (clock != null) {
+      clock._schedule(at, run);
+    } else {
+      Timer(Duration(microseconds: at - now), run);
+    }
   }
 
   @override

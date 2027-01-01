@@ -6,6 +6,7 @@ import 'package:test/test.dart';
 void main() {
   test('delivers both directions with channel and order preserved', () async {
     final (a, b) = LoopbackConnection.pair();
+    expect(a.isLossless, isTrue);
     final received = <NetMessage>[];
     final sub = b.messages.listen(received.add);
 

@@ -42,6 +42,9 @@ final class _WebWebSocketConnection implements WireConnection {
   bool get isOpen => _socket.readyState == web.WebSocket.OPEN;
 
   @override
+  bool get isLossless => true;
+
+  @override
   Stream<NetMessage> get messages => _messages.stream;
 
   @override

@@ -33,6 +33,9 @@ final class IoWebSocketConnection implements WireConnection {
   bool get isOpen => _socket.readyState == WebSocket.open;
 
   @override
+  bool get isLossless => true;
+
+  @override
   Stream<NetMessage> get messages => _messages.stream;
 
   @override

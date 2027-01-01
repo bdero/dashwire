@@ -9,7 +9,7 @@ export 'src/tick/tick_loop.dart' show TickLoop;
 export 'src/time/net_clock.dart' show NetClock, NowMicros, defaultNowMicros;
 export 'src/transport/loopback.dart' show LoopbackConnection;
 export 'src/transport/simulator.dart'
-    show SimulatedConditions, SimulatorConnection;
+    show ManualSimulatorClock, SimulatedConditions, SimulatorConnection;
 export 'src/transport/transport.dart' show Channel, NetMessage, WireConnection;
 export 'src/transport/websocket/websocket.dart' show connectWebSocket;
 export 'src/wire/byte_reader.dart' show ByteReader;
