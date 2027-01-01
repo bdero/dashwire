@@ -107,4 +107,60 @@ void main() {
     expect(p.pendingTicks, 4);
     expect(p.current, 20);
   });
+
+  group('determinism check', () {
+    test('passes a step that depends only on its arguments', () {
+      final p = Predictor<double, double>(
+        step: (position, velocity, dt) => position + velocity * dt,
+        dt: 1,
+        diverged: (a, b) => a != b,
+        sameResult: (a, b) => a == b,
+      )..reset(0, 0);
+      expect(p.advance(1, 2), 2);
+      expect(p.advance(2, 2), 4);
+    });
+
+    test('throws when the step reads outside state', () {
+      var calls = 0;
+      final p = Predictor<double, double>(
+        step: (position, velocity, dt) => position + velocity * dt + calls++,
+        dt: 1,
+        diverged: (a, b) => a != b,
+        sameResult: (a, b) => a == b,
+      )..reset(0, 0);
+      expect(
+        () => p.advance(7, 2),
+        throwsA(
+          isA<StateError>().having((e) => e.message, 'message', contains('7')),
+        ),
+      );
+    });
+
+    test('throws when the step changes the state it was given', () {
+      final p = Predictor<double, List<double>>(
+        step: (state, velocity, dt) {
+          state[0] += velocity * dt;
+          return [state[0]];
+        },
+        dt: 1,
+        diverged: (a, b) => a[0] != b[0],
+        sameResult: (a, b) => a[0] == b[0],
+      )..reset(0, [0]);
+      expect(() => p.advance(1, 2), throwsStateError);
+    });
+
+    test('is off unless asked for', () {
+      var calls = 0;
+      final p = Predictor<double, double>(
+        step: (position, velocity, dt) {
+          calls++;
+          return position + velocity * dt;
+        },
+        dt: 1,
+        diverged: (a, b) => a != b,
+      )..reset(0, 0);
+      p.advance(1, 2);
+      expect(calls, 1);
+    });
+  });
 }
