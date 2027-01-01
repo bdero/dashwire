@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:dashwire/dashwire.dart';
 import 'package:dashwire_replication/src/sync/input.dart';
+import 'package:dashwire_replication/src/sync/messages.dart';
 import 'package:test/test.dart';
 
 Uint8List _bytes(List<int> b) => Uint8List.fromList(b);
@@ -106,6 +107,35 @@ void main() {
       expect(buffer.consume(3), [3]);
     });
 
+    test('stops holding the last input after maxHoldTicks', () {
+      final buffer = ingest(ServerInputBuffer(maxHoldTicks: 3), [
+        (5, _bytes([50])),
+      ]);
+      expect(buffer.consume(5), [50]);
+      expect(buffer.consume(6), [50]);
+      expect(buffer.consume(8), [50]); // the last held tick
+      expect(buffer.consume(9), isNull);
+      expect(buffer.starvedLast, isTrue); // still waiting on the peer
+      expect(buffer.consume(20), isNull);
+
+      // A new command takes over, and is held in its turn.
+      ingest(buffer, [
+        (21, _bytes([21])),
+      ]);
+      expect(buffer.consume(21), [21]);
+      expect(buffer.starvedLast, isFalse);
+      expect(buffer.consume(24), [21]);
+      expect(buffer.consume(25), isNull);
+    });
+
+    test('a hold of zero never re-uses an input', () {
+      final buffer = ingest(ServerInputBuffer(maxHoldTicks: 0), [
+        (5, _bytes([50])),
+      ]);
+      expect(buffer.consume(5), [50]);
+      expect(buffer.consume(6), isNull);
+    });
+
     test('inactive until the first command arrives', () {
       final buffer = ServerInputBuffer();
       expect(buffer.isActive, isFalse);
@@ -115,6 +145,54 @@ void main() {
         (2, _bytes([2])),
       ]);
       expect(buffer.isActive, isTrue);
+    });
+  });
+
+  group('ClientInputSender', () {
+    // Sends ticks 1 to [count] and returns how many commands each message
+    // carried when it reached the server.
+    Future<List<int>> commandsPerMessage(
+      WireConnection Function(WireConnection) wrap,
+      int count,
+    ) async {
+      final (clientEnd, serverEnd) = LoopbackConnection.pair();
+      final accept = SessionListener(
+        schemaHash: 1,
+        tickRate: 30,
+        currentTick: () => 0,
+      ).accept(serverEnd);
+      final client = await connectSession(wrap(clientEnd), schemaHash: 1);
+      final server = (await accept)!;
+
+      final counts = <int>[];
+      final sub = server.appMessages.listen((message) {
+        final r = ByteReader(message.payload);
+        if (r.readU8() == MessageKind.inputCommand) counts.add(r.readVarUint());
+      });
+      final sender = ClientInputSender(client, redundancy: 4);
+      for (var tick = 1; tick <= count; tick++) {
+        sender.send(tick, _bytes([tick]));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await sub.cancel();
+      await client.close();
+      return counts;
+    }
+
+    test('sends each command once over a lossless session', () async {
+      expect(await commandsPerMessage((c) => c, 6), [1, 1, 1, 1, 1, 1]);
+    });
+
+    test('resends a tail of recent commands over a lossy one', () async {
+      final counts = await commandsPerMessage(
+        (c) => SimulatorConnection(
+          c,
+          // Jitter alone makes the wire count as lossy, and drops nothing.
+          const SimulatedConditions(jitter: Duration(microseconds: 1)),
+        ),
+        6,
+      );
+      expect(counts..sort(), [1, 2, 3, 4, 4, 4]);
     });
   });
 }

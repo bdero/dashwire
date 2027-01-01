@@ -25,7 +25,8 @@ Uint8List encodeInputCommand(List<(int, Uint8List)> commands) {
 /// recent commands so a dropped unreliable packet self-heals from a later
 /// one, and adapts its send-ahead lead from the server's buffer-depth
 /// feedback so the server's per-connection input buffer stays near
-/// [targetDepth].
+/// [targetDepth]. Over a lossless session each command goes once, with no
+/// tail.
 final class ClientInputSender {
   ClientInputSender(
     this._session, {
@@ -38,6 +39,8 @@ final class ClientInputSender {
        _lead = minLead;
 
   final Session _session;
+
+  /// Most recent commands resent with each new one on a lossy session.
   final int redundancy;
   final int targetDepth;
   final int minLead;
@@ -60,6 +63,13 @@ final class ClientInputSender {
 
   /// Buffers an input for [tick] and transmits the recent tail.
   void send(int tick, Uint8List payload) {
+    if (_session.isLossless) {
+      _session.sendApp(
+        Channel.unreliable,
+        encodeInputCommand([(tick, payload)]),
+      );
+      return;
+    }
     _recent
       ..removeWhere((e) => e.$1 == tick)
       ..add((tick, Uint8List.fromList(payload)));
@@ -91,12 +101,18 @@ final class ClientInputSender {
 /// Ingests redundant input commands, hands the game the input to apply at a
 /// tick ([consume]), and reports progress plus buffer depth for the client's
 /// pacing. A missing tick re-uses the last applied input (hold-last) so the
-/// simulation never stalls on a dropped packet.
+/// simulation never stalls on a dropped packet, for at most [maxHoldTicks],
+/// so a peer that went quiet stops acting on its last command.
 final class ServerInputBuffer {
-  ServerInputBuffer({this.window = 64});
+  ServerInputBuffer({this.window = 64, this.maxHoldTicks = 8})
+    : assert(maxHoldTicks >= 0);
 
   /// Most buffered future ticks kept before the oldest is dropped.
   final int window;
+
+  /// Most ticks past the last applied command that [consume] covers by
+  /// re-using it. Later ticks get null until a new command arrives.
+  final int maxHoldTicks;
 
   final SplayTreeMap<int, Uint8List> _buffered = SplayTreeMap();
   int _lastAppliedTick = 0;
@@ -130,8 +146,8 @@ final class ServerInputBuffer {
   }
 
   /// Returns the input to apply at [tick], the exact command if buffered,
-  /// else the last applied input re-used (with [starvedLast] set). Prunes
-  /// consumed history.
+  /// else the last applied input re-used (with [starvedLast] set), or null
+  /// once that has been held for [maxHoldTicks]. Prunes consumed history.
   Uint8List? consume(int tick) {
     final exact = _buffered.remove(tick);
     if (exact != null) {
@@ -144,6 +160,7 @@ final class ServerInputBuffer {
       return exact;
     }
     starvedLast = _active;
+    if (tick - _lastAppliedTick > maxHoldTicks) return null;
     return _lastApplied;
   }
 

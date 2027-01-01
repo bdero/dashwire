@@ -14,6 +14,7 @@ final class HostConfig {
   const HostConfig({
     this.snapshotBytesPerTick = 2048,
     this.maxPendingSnapshots = 128,
+    this.inputHold = const Duration(milliseconds: 150),
   });
 
   /// Per-connection budget for stream-field snapshots each tick.
@@ -21,6 +22,11 @@ final class HostConfig {
 
   /// Unacked in-flight snapshot records kept per connection.
   final int maxPendingSnapshots;
+
+  /// How long a connection's last input stands in for ticks whose own input
+  /// has not arrived. Past it the input is null until a new one arrives, so
+  /// a stalled player stops moving instead of running on.
+  final Duration inputHold;
 }
 
 class _HostReplica {
@@ -38,6 +44,10 @@ class _Peer {
     : budget = ByteBudget(
         bytesPerTick: config.snapshotBytesPerTick,
         maxCarryTicks: 1,
+      ),
+      input = ServerInputBuffer(
+        maxHoldTicks: (config.inputHold.inMicroseconds * session.tickRate / 1e6)
+            .ceil(),
       );
 
   final Session session;
@@ -66,7 +76,7 @@ class _Peer {
   final Map<NetId, double> accumulated = {};
 
   /// This connection's tick-indexed input command buffer.
-  final ServerInputBuffer input = ServerInputBuffer();
+  final ServerInputBuffer input;
 }
 
 /// The authoritative end of replication.
@@ -123,7 +133,8 @@ final class ReplicationHost implements ReplicaBinding {
   ///
   /// Returns the game-defined payload the peer stamped for [tick], or the
   /// last one it applied when that tick is missing (hold-last, so a dropped
-  /// packet never stalls the sim), or null before the peer sends any input.
+  /// packet never stalls the sim). Null before the peer sends any input, and
+  /// once its last one has been held for [HostConfig.inputHold].
   /// Call once per peer per fixed tick from the room's simulation callback.
   Uint8List? consumeInput(int peerId, int tick) =>
       _peers[peerId]?.input.consume(tick);

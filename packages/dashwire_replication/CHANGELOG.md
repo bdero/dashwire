@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Input commands go once, with no redundant tail, over a lossless session (WebSocket, loopback).
+- **Behavior change.** A connection's last input now stands in for missing ticks for 150 ms (`HostConfig.inputHold`), not forever. After that `consumeInput` returns null until a new input arrives, so a stalled player stops acting on its last command. `ServerInputBuffer.maxHoldTicks` is the same limit in ticks.
+
 ## 0.2.1
 
 - `Replica.snapshotTick`, the server tick of the newest snapshot that carried a replica's state. A predictor reconciling against replicated state pins it to this tick rather than to the input ack, which runs every tick while snapshots are budget-packed and can be deferred or dropped.
