@@ -9,11 +9,16 @@ import 'protocol.dart';
 
 /// The server rejected a connection during handshake.
 final class SessionRejected implements Exception {
-  SessionRejected(this.code, this.reason);
+  SessionRejected(this.code, this.reason, {this.differences = const []});
 
   /// A [RejectCode] value.
   final int code;
   final String reason;
+
+  /// For a schema mismatch, what differs between this client's schema and
+  /// the server's, one phrase each. Empty unless both ends gave their
+  /// schema parts.
+  final List<String> differences;
 
   @override
   String toString() => 'SessionRejected($code, $reason)';
@@ -132,9 +137,11 @@ final class Session {
 ///
 /// Sends the hello, waits for accept/reject, then starts periodic pings that
 /// feed [Session.clock]. Throws [SessionRejected] or [TimeoutException].
+/// Give [schemaParts] to have a schema mismatch name what differs.
 Future<Session> connectSession(
   WireConnection conn, {
   required int schemaHash,
+  SchemaParts schemaParts = const {},
   Uint8List? authToken,
   Duration timeout = const Duration(seconds: 5),
   Duration pingInterval = const Duration(milliseconds: 250),
@@ -179,7 +186,25 @@ Future<Session> connectSession(
           );
           accepted.complete(session);
         case FrameKind.reject:
-          accepted.completeError(SessionRejected(r.readU8(), r.readString()));
+          final code = r.readU8();
+          var reason = r.readString();
+          var differences = const <String>[];
+          final serverParts = readRejectParts(r);
+          if (schemaParts.isNotEmpty && serverParts.isNotEmpty) {
+            differences = describeSchemaDifferences(schemaParts, serverParts);
+            if (differences.isNotEmpty) {
+              const shown = 8;
+              final more = differences.length - shown;
+              reason = [
+                reason,
+                ...differences.take(shown),
+                if (more > 0) 'and $more more',
+              ].join(', ');
+            }
+          }
+          accepted.completeError(
+            SessionRejected(code, reason, differences: differences),
+          );
         default:
         // Pre-accept frames of other kinds are ignored.
       }
@@ -209,6 +234,7 @@ Future<Session> connectSession(
 final class SessionListener {
   SessionListener({
     required this.schemaHash,
+    this.schemaParts = const {},
     required this.tickRate,
     required int Function() currentTick,
     FutureOr<bool> Function(Uint8List token)? verifyToken,
@@ -218,6 +244,10 @@ final class SessionListener {
        _now = now;
 
   final int schemaHash;
+
+  /// The schema behind [schemaHash], part by part. Sent to a client refused
+  /// for a schema mismatch, so it can name what differs.
+  final SchemaParts schemaParts;
   final int tickRate;
   final int Function() _currentTick;
   final FutureOr<bool> Function(Uint8List token)? _verifyToken;
@@ -236,12 +266,14 @@ final class SessionListener {
     final result = Completer<Session?>();
     Session? session;
 
-    Future<void> reject(int code, String reason) async {
-      final w = ByteWriter(64)
-        ..writeU8(FrameKind.reject)
-        ..writeU8(code)
-        ..writeString(reason);
-      if (conn.isOpen) conn.send(Channel.reliable, w.toBytes());
+    Future<void> reject(
+      int code,
+      String reason, {
+      SchemaParts parts = const {},
+    }) async {
+      if (conn.isOpen) {
+        conn.send(Channel.reliable, encodeReject(code, reason, parts));
+      }
       await conn.close();
       if (!result.isCompleted) result.complete(null);
     }
@@ -264,7 +296,11 @@ final class SessionListener {
         }
         final clientSchema = r.readU32();
         if (clientSchema != schemaHash) {
-          await reject(RejectCode.schemaMismatch, 'schema hash mismatch');
+          await reject(
+            RejectCode.schemaMismatch,
+            'schema hash mismatch',
+            parts: schemaParts,
+          );
           return;
         }
         final token = r.readLengthPrefixedBytes();

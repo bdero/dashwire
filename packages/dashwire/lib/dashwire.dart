@@ -2,7 +2,8 @@
 library;
 
 export 'src/session/byte_budget.dart' show ByteBudget;
-export 'src/session/protocol.dart' show RejectCode, protocolVersion;
+export 'src/session/protocol.dart'
+    show RejectCode, SchemaParts, protocolVersion;
 export 'src/session/session.dart'
     show Session, SessionListener, SessionRejected, connectSession;
 export 'src/tick/tick_loop.dart' show TickLoop;

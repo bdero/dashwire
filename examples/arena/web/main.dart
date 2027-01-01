@@ -17,6 +17,7 @@ Future<void> main() async {
   final session = await connectSession(
     await connectWebSocket(Uri.parse('ws://${Uri.base.host}:$port')),
     schemaHash: arenaRegistry().schemaHash,
+    schemaParts: arenaRegistry().schemaParts,
   );
   final buffers = <Replica, _PositionBuffer>{};
   final client = ReplicationClient(

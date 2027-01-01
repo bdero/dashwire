@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:dashwire/dashwire.dart';
+import 'package:dashwire/src/session/protocol.dart';
 import 'package:test/test.dart';
 
 SessionListener _listener({
@@ -67,6 +68,124 @@ void main() {
     );
     expect(await accept, isNull);
   });
+
+  test('encodeReject golden bytes', () {
+    expect(encodeReject(RejectCode.authFailed, 'no', const {}), [
+      0x03, // FrameKind.reject
+      0x03, // RejectCode.authFailed
+      0x02, 0x6e, 0x6f, // 'no'
+    ]);
+    expect(
+      encodeReject(RejectCode.schemaMismatch, 'x', const {
+        'b': {},
+        'a': {'z': 0x04030201, 'y': 7},
+      }),
+      [
+        0x03, // FrameKind.reject
+        0x02, // RejectCode.schemaMismatch
+        0x01, 0x78, // 'x'
+        0x02, // two groups, in name order
+        0x01, 0x61, 0x02, // 'a', two members
+        0x01, 0x79, 0x07, 0x00, 0x00, 0x00, // 'y' = 7
+        0x01, 0x7a, 0x01, 0x02, 0x03, 0x04, // 'z' = 0x04030201
+        0x01, 0x62, 0x00, // 'b', no members
+      ],
+    );
+  });
+
+  test('reject parts survive a round trip', () {
+    const parts = {
+      'player': {'health': 1, 'rpc.fire': 0xffffffff},
+      'dot': <String, int>{},
+    };
+    final r = ByteReader(encodeReject(2, 'why', parts));
+    expect(r.readU8(), FrameKind.reject);
+    expect(r.readU8(), 2);
+    expect(r.readString(), 'why');
+    expect(readRejectParts(r), parts);
+    expect(r.remaining, 0);
+  });
+
+  test('describeSchemaDifferences names each kind of difference', () {
+    expect(
+      describeSchemaDifferences(
+        const {
+          'player': {'health': 1, 'aim': 2, 'mine': 3},
+          'pet': {'name': 1},
+          'same': {'a': 1},
+        },
+        const {
+          'player': {'health': 9, 'aim': 2, 'theirs': 4},
+          'bullet': {'speed': 1},
+          'same': {'a': 1},
+        },
+      ),
+      [
+        "'bullet' is only on the server",
+        "'pet' is only on this client",
+        "'player.health' differs",
+        "'player.mine' is only on this client",
+        "'player.theirs' is only on the server",
+      ],
+    );
+  });
+
+  test('a schema mismatch names what differs when both ends say', () async {
+    final (clientEnd, serverEnd) = LoopbackConnection.pair();
+    final accept = SessionListener(
+      schemaHash: 1,
+      schemaParts: const {
+        'player': {'health': 10},
+      },
+      tickRate: 30,
+      currentTick: () => 0,
+    ).accept(serverEnd);
+    await expectLater(
+      connectSession(
+        clientEnd,
+        schemaHash: 2,
+        schemaParts: const {
+          'player': {'health': 11},
+        },
+      ),
+      throwsA(
+        isA<SessionRejected>()
+            .having((e) => e.differences, 'differences', [
+              "'player.health' differs",
+            ])
+            .having(
+              (e) => e.reason,
+              'reason',
+              "schema hash mismatch, 'player.health' differs",
+            ),
+      ),
+    );
+    expect(await accept, isNull);
+  });
+
+  test(
+    'a schema mismatch stays plain when the client gives no parts',
+    () async {
+      final (clientEnd, serverEnd) = LoopbackConnection.pair();
+      final accept = SessionListener(
+        schemaHash: 1,
+        schemaParts: const {
+          'player': {'health': 10},
+        },
+        tickRate: 30,
+        currentTick: () => 0,
+      ).accept(serverEnd);
+      await expectLater(
+        connectSession(clientEnd, schemaHash: 2),
+        throwsA(
+          isA<SessionRejected>()
+              .having((e) => e.differences, 'differences', isEmpty)
+              .having((e) => e.reason, 'reason', 'schema hash mismatch'),
+        ),
+      );
+      expect(await accept, isNull);
+    },
+  );
 
   test('failed auth rejects', () async {
     final (clientEnd, serverEnd) = LoopbackConnection.pair();
