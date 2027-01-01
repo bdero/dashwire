@@ -7,6 +7,7 @@
 - A client refused for a schema mismatch can be told what differs. Give `schemaParts` to `connectSession` and `SessionListener`, and `SessionRejected.differences` names each part.
 - A client whose connection drops can come back as the same peer. A session carries a `resumeToken`, and passing it to `connectSession` inside the listener's `resumeWindow` (30 s) returns the earlier peer id with `Session.resumed` set.
 - Fix `SimulatorConnection` delivering reliable payloads out of order when they were sent a few microseconds apart.
+- `Session.nowMicros()` reads the time source a session was opened with.
 
 ## 0.1.0
 

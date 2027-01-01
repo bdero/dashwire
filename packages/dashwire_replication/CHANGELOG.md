@@ -7,6 +7,7 @@
 - `ReplicaRegistry.schemaParts` holds a hash per field and rpc. `Room` sends it with a schema rejection, so a client that passes its own to `connectSession` gets an error naming the type and field that differ.
 - `Predictor.sameResult` turns on a determinism check that runs `step` twice each tick and throws when the two results differ.
 - `Room` takes a `resumeWindow`. A client that rejoins inside it gets its earlier peer id, so it owns again the replicas the room kept, and `onJoin` sees `Session.resumed`.
+- Fix `ClientInputSender` timing inputs off the wall clock on a session opened with its own time source.
 
 ## 0.2.1
 

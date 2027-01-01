@@ -34,8 +34,8 @@ final class ClientInputSender {
     this.targetDepth = 2,
     this.minLead = 1,
     this.maxLead = 8,
-    NowMicros now = defaultNowMicros,
-  }) : _now = now,
+    NowMicros? now,
+  }) : _now = now ?? _session.nowMicros,
        _lead = minLead;
 
   final Session _session;

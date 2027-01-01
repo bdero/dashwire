@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dashwire/dashwire.dart';
@@ -36,6 +37,9 @@ void main() {
       },
     );
 
+    // Every delay runs on a clock the test advances, and the ping timer is
+    // parked, so a slow machine cannot change what happens.
+    final clock = ManualSimulatorClock();
     final (clientEnd, serverEnd) = LoopbackConnection.pair();
     final admitted = room.admit(serverEnd);
     final sim = SimulatorConnection(
@@ -46,23 +50,32 @@ void main() {
         unreliableLoss: 0.05,
         seed: 7,
       ),
+      clock: clock,
     );
-    final session = await connectSession(
-      sim,
-      schemaHash: registry.schemaHash,
-      pingInterval: const Duration(milliseconds: 25),
+    Session? connected;
+    unawaited(
+      connectSession(
+        sim,
+        schemaHash: registry.schemaHash,
+        pingInterval: const Duration(hours: 1),
+        now: clock.nowMicros,
+      ).then((s) => connected = s),
     );
+    const step = Duration(milliseconds: 3);
+    while (connected == null) {
+      await clock.elapse(const Duration(milliseconds: 12), step: step);
+    }
+    final session = connected!;
     await admitted;
     final client = ReplicationClient(registry: registry, session: session);
 
-    // One real-time loop drives a client input and one server tick per step,
-    // so send rate matches tick rate; the simulator delays and drops between.
+    // One loop drives a client input and one server tick per step, so send
+    // rate matches tick rate; the simulator delays and drops between.
     var counter = 0;
-    final run = Stopwatch()..start();
-    while (run.elapsedMilliseconds < 1800) {
+    for (var i = 0; i < 55; i++) {
       client.sendInput(Uint8List.fromList([counter++ & 0xff]));
       room.advance(1 / 30);
-      await Future<void>.delayed(const Duration(milliseconds: 33));
+      await clock.elapse(const Duration(milliseconds: 33), step: step);
     }
 
     // The whole loop ran end to end, the server applied a long run of inputs.

@@ -79,6 +79,11 @@ final class Session {
   NetClock get clock =>
       _clock ?? (throw StateError('server sessions have no clock'));
 
+  /// The time this session runs on, in microseconds. [clock] was sampled on
+  /// it, so anything asking [clock] about a moment must read that moment
+  /// here.
+  int nowMicros() => _now();
+
   bool get isClient => _clock != null;
   bool get isOpen => _conn.isOpen;
 
