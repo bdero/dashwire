@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:typed_data';
 
 import '../time/net_clock.dart';
@@ -34,6 +35,8 @@ final class Session {
     required this.peerId,
     required this.tickRate,
     required NowMicros now,
+    required this.resumeToken,
+    required this.resumed,
     NetClock? clock,
     int Function()? currentTick,
     NowMicros? serverNow,
@@ -51,6 +54,18 @@ final class Session {
   final int peerId;
 
   final int tickRate;
+
+  /// What lets this client come back as the same peer after its connection
+  /// drops, by passing it to [connectSession]. Empty when the server holds
+  /// no seats.
+  ///
+  /// Whoever has it can take this peer's place, so keep it off an
+  /// unencrypted wire where that matters.
+  final Uint8List resumeToken;
+
+  /// Whether this session took over the peer id of an earlier one.
+  final bool resumed;
+
   final NowMicros _now;
   final NetClock? _clock;
   final int Function()? _currentTick;
@@ -137,21 +152,25 @@ final class Session {
 ///
 /// Sends the hello, waits for accept/reject, then starts periodic pings that
 /// feed [Session.clock]. Throws [SessionRejected] or [TimeoutException].
-/// Give [schemaParts] to have a schema mismatch name what differs.
+/// Give [schemaParts] to have a schema mismatch name what differs, and the
+/// [Session.resumeToken] of a session that dropped as [resumeToken] to come
+/// back as the same peer. A token the server no longer holds connects as a
+/// new peer.
 Future<Session> connectSession(
   WireConnection conn, {
   required int schemaHash,
   SchemaParts schemaParts = const {},
   Uint8List? authToken,
   Duration timeout = const Duration(seconds: 5),
+  Uint8List? resumeToken,
   Duration pingInterval = const Duration(milliseconds: 250),
   NowMicros now = defaultNowMicros,
 }) async {
-  final hello = ByteWriter(32)
-    ..writeU8(FrameKind.hello)
-    ..writeVarUint(protocolVersion)
-    ..writeU32(schemaHash)
-    ..writeLengthPrefixedBytes(authToken ?? Uint8List(0));
+  final hello = encodeHello(
+    schemaHash: schemaHash,
+    authToken: authToken ?? const [],
+    resumeToken: resumeToken ?? const [],
+  );
 
   final accepted = Completer<Session>();
   final helloSentAt = now();
@@ -170,6 +189,11 @@ Future<Session> connectSession(
           final tickRate = r.readVarUint();
           final serverTick = r.readVarUint();
           final serverMicros = r.readVarUint();
+          // An older server stops here.
+          final seat = r.remaining > 0
+              ? r.readLengthPrefixedBytes()
+              : Uint8List(0);
+          final resumed = r.remaining > 0 && r.readU8() == 1;
           final clock = NetClock(tickRate: tickRate)
             ..addSample(
               clientSendMicros: helloSentAt,
@@ -182,6 +206,8 @@ Future<Session> connectSession(
             peerId: peerId,
             tickRate: tickRate,
             now: now,
+            resumeToken: seat,
+            resumed: resumed,
             clock: clock,
           );
           accepted.complete(session);
@@ -218,7 +244,7 @@ Future<Session> connectSession(
     },
   );
 
-  conn.send(Channel.reliable, hello.toBytes());
+  conn.send(Channel.reliable, hello);
   try {
     final result = await accepted.future.timeout(timeout);
     result._startPings(pingInterval);
@@ -230,6 +256,16 @@ Future<Session> connectSession(
   }
 }
 
+/// A peer id held for a client, while it is connected and for the resume
+/// window after.
+class _Seat {
+  _Seat(this.peerId);
+
+  final int peerId;
+  Session? session;
+  int freedAtMicros = 0;
+}
+
 /// Accepts client sessions on the server side of connections.
 final class SessionListener {
   SessionListener({
@@ -238,6 +274,7 @@ final class SessionListener {
     required this.tickRate,
     required int Function() currentTick,
     FutureOr<bool> Function(Uint8List token)? verifyToken,
+    this.resumeWindow = const Duration(seconds: 30),
     NowMicros now = defaultNowMicros,
   }) : _currentTick = currentTick,
        _verifyToken = verifyToken,
@@ -249,10 +286,26 @@ final class SessionListener {
   /// for a schema mismatch, so it can name what differs.
   final SchemaParts schemaParts;
   final int tickRate;
+
+  /// How long a client's peer id is kept for it after its connection ends.
+  /// A client that returns in time with its [Session.resumeToken] gets the
+  /// same peer id. Zero hands out no tokens.
+  final Duration resumeWindow;
+
   final int Function() _currentTick;
   final FutureOr<bool> Function(Uint8List token)? _verifyToken;
   final NowMicros _now;
   int _nextPeerId = Session.serverPeerId + 1;
+  final Map<String, _Seat> _seats = {};
+  final Random _random = Random.secure();
+
+  /// Forgets the seats nobody came back for.
+  void _expireSeats() {
+    final cutoff = _now() - resumeWindow.inMicroseconds;
+    _seats.removeWhere(
+      (_, seat) => seat.session == null && seat.freedAtMicros < cutoff,
+    );
+  }
 
   /// Performs the server side of the handshake on [conn].
   ///
@@ -308,23 +361,70 @@ final class SessionListener {
           await reject(RejectCode.authFailed, 'auth failed');
           return;
         }
-        final peerId = _nextPeerId++;
-        final w = ByteWriter(24)
-          ..writeU8(FrameKind.accept)
-          ..writeVarUint(peerId)
-          ..writeVarUint(tickRate)
-          ..writeVarUint(_currentTick())
-          ..writeVarUint(_now());
-        conn.send(Channel.reliable, w.toBytes());
-        session = Session._(
+        // An older client stops before the resume token.
+        var seatToken = r.remaining > 0
+            ? r.readLengthPrefixedBytes()
+            : Uint8List(0);
+        _expireSeats();
+        var seat = seatToken.isEmpty
+            ? null
+            : _seats[String.fromCharCodes(seatToken)];
+        final resumed = seat != null;
+        if (seat != null) {
+          // The earlier connection may not know it is dead yet. End it, and
+          // let its leave handlers run before this one joins.
+          final earlier = seat.session;
+          if (earlier != null) {
+            await earlier.close();
+            await earlier.done;
+          }
+        } else if (resumeWindow > Duration.zero) {
+          seatToken = Uint8List.fromList(
+            List.generate(16, (_) => _random.nextInt(256)),
+          );
+          seat = _seats[String.fromCharCodes(seatToken)] = _Seat(_nextPeerId++);
+        } else {
+          seatToken = Uint8List(0);
+        }
+        if (!conn.isOpen) {
+          if (!result.isCompleted) result.complete(null);
+          return;
+        }
+        final peerId = seat?.peerId ?? _nextPeerId++;
+        conn.send(
+          Channel.reliable,
+          encodeAccept(
+            peerId: peerId,
+            tickRate: tickRate,
+            serverTick: _currentTick(),
+            serverMicros: _now(),
+            resumeToken: seatToken,
+            resumed: resumed,
+          ),
+        );
+        final accepted = session = Session._(
           conn,
           peerId: peerId,
           tickRate: tickRate,
           now: _now,
+          resumeToken: seatToken,
+          resumed: resumed,
           currentTick: _currentTick,
           serverNow: _now,
         );
-        result.complete(session);
+        if (seat != null) {
+          seat.session = accepted;
+          final held = seat;
+          unawaited(
+            accepted.done.whenComplete(() {
+              if (!identical(held.session, accepted)) return;
+              held
+                ..session = null
+                ..freedAtMicros = _now();
+            }),
+          );
+        }
+        result.complete(accepted);
       },
       onDone: () {
         if (!result.isCompleted) result.complete(null);

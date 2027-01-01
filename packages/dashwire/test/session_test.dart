@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dashwire/dashwire.dart';
@@ -276,5 +277,206 @@ void main() {
     final nowTicks = clock.serverTicksAt(defaultNowMicros());
     expect(clock.inputTickAt(defaultNowMicros()), greaterThan(nowTicks));
     await client.close();
+  });
+
+  group('resume', () {
+    test('hello and accept golden bytes', () {
+      expect(
+        encodeHello(
+          schemaHash: 0x04030201,
+          authToken: [0xaa],
+          resumeToken: [0xbb, 0xcc],
+        ),
+        [
+          0x01, // FrameKind.hello
+          0x01, // protocol version
+          0x01, 0x02, 0x03, 0x04, // schema hash
+          0x01, 0xaa, // auth token
+          0x02, 0xbb, 0xcc, // resume token
+        ],
+      );
+      expect(
+        encodeAccept(
+          peerId: 2,
+          tickRate: 30,
+          serverTick: 300,
+          serverMicros: 5,
+          resumeToken: [0xdd],
+          resumed: true,
+        ),
+        [
+          0x02, // FrameKind.accept
+          0x02, // peer id
+          0x1e, // tick rate
+          0xac, 0x02, // server tick 300
+          0x05, // server micros
+          0x01, 0xdd, // resume token
+          0x01, // resumed
+        ],
+      );
+    });
+
+    test('a first session gets a token and is not resumed', () async {
+      final (clientEnd, serverEnd) = LoopbackConnection.pair();
+      final accept = _listener().accept(serverEnd);
+      final client = await connectSession(clientEnd, schemaHash: 0xabc);
+      final server = (await accept)!;
+      expect(client.resumeToken, hasLength(16));
+      expect(server.resumeToken, client.resumeToken);
+      expect(client.resumed, isFalse);
+      expect(server.resumed, isFalse);
+    });
+
+    test('a client that dropped comes back as the same peer', () async {
+      final listener = _listener();
+      final (c1, s1) = LoopbackConnection.pair();
+      final f1 = listener.accept(s1);
+      final first = await connectSession(c1, schemaHash: 0xabc);
+      await f1;
+      // Another client takes the next id meanwhile.
+      final (c2, s2) = LoopbackConnection.pair();
+      final f2 = listener.accept(s2);
+      final other = await connectSession(c2, schemaHash: 0xabc);
+      await f2;
+      await first.close();
+      await first.done;
+
+      final (c3, s3) = LoopbackConnection.pair();
+      final f3 = listener.accept(s3);
+      final again = await connectSession(
+        c3,
+        schemaHash: 0xabc,
+        resumeToken: first.resumeToken,
+      );
+      final server = (await f3)!;
+      expect(first.peerId, 2);
+      expect(other.peerId, 3);
+      expect(again.peerId, 2);
+      expect(again.resumed, isTrue);
+      expect(server.resumed, isTrue);
+      expect(again.resumeToken, first.resumeToken);
+    });
+
+    test('resuming ends an earlier connection that is still open', () async {
+      final listener = _listener();
+      final (c1, s1) = LoopbackConnection.pair();
+      final f1 = listener.accept(s1);
+      final first = await connectSession(c1, schemaHash: 0xabc);
+      final firstServer = (await f1)!;
+
+      final order = <String>[];
+      unawaited(firstServer.done.whenComplete(() => order.add('left')));
+      final (c2, s2) = LoopbackConnection.pair();
+      final f2 = listener.accept(s2).then((s) {
+        order.add('joined');
+        return s;
+      });
+      final again = await connectSession(
+        c2,
+        schemaHash: 0xabc,
+        resumeToken: first.resumeToken,
+      );
+      await f2;
+      expect(again.peerId, first.peerId);
+      expect(again.resumed, isTrue);
+      expect(firstServer.isOpen, isFalse);
+      expect(order, ['left', 'joined']);
+    });
+
+    test('a token past the window connects as a new peer', () async {
+      var now = 0;
+      final listener = SessionListener(
+        schemaHash: 0xabc,
+        tickRate: 30,
+        currentTick: () => 0,
+        resumeWindow: const Duration(seconds: 10),
+        now: () => now,
+      );
+      Future<Session> connect({Uint8List? token}) async {
+        final (clientEnd, serverEnd) = LoopbackConnection.pair();
+        final accept = listener.accept(serverEnd);
+        final session = await connectSession(
+          clientEnd,
+          schemaHash: 0xabc,
+          resumeToken: token,
+        );
+        await accept;
+        return session;
+      }
+
+      final first = await connect();
+      await first.close();
+      await first.done;
+      await Future<void>.delayed(Duration.zero);
+
+      now = 9 * 1000000;
+      final inTime = await connect(token: first.resumeToken);
+      expect(inTime.peerId, first.peerId);
+      await inTime.close();
+      await inTime.done;
+      await Future<void>.delayed(Duration.zero);
+
+      now += 11 * 1000000;
+      final tooLate = await connect(token: first.resumeToken);
+      expect(tooLate.peerId, isNot(first.peerId));
+      expect(tooLate.resumed, isFalse);
+      expect(tooLate.resumeToken, isNot(first.resumeToken));
+    });
+
+    test('an unknown token connects as a new peer', () async {
+      final (clientEnd, serverEnd) = LoopbackConnection.pair();
+      final accept = _listener().accept(serverEnd);
+      final client = await connectSession(
+        clientEnd,
+        schemaHash: 0xabc,
+        resumeToken: Uint8List.fromList(List.filled(16, 7)),
+      );
+      await accept;
+      expect(client.peerId, 2);
+      expect(client.resumed, isFalse);
+    });
+
+    test('a zero window hands out no token', () async {
+      final (clientEnd, serverEnd) = LoopbackConnection.pair();
+      final accept = SessionListener(
+        schemaHash: 0xabc,
+        tickRate: 30,
+        currentTick: () => 0,
+        resumeWindow: Duration.zero,
+      ).accept(serverEnd);
+      final client = await connectSession(clientEnd, schemaHash: 0xabc);
+      await accept;
+      expect(client.resumeToken, isEmpty);
+    });
+
+    test('a hello without the resume field is still accepted', () async {
+      final (clientEnd, serverEnd) = LoopbackConnection.pair();
+      final accept = _listener().accept(serverEnd);
+      final reply = clientEnd.messages.first;
+      // The hello an earlier client sends, ending at the auth token.
+      clientEnd.send(
+        Channel.reliable,
+        Uint8List.fromList([0x01, 0x01, 0xbc, 0x0a, 0x00, 0x00, 0x00]),
+      );
+      expect((await reply).payload.first, FrameKind.accept);
+      expect(await accept, isNotNull);
+    });
+
+    test('an accept without the resume fields is still read', () async {
+      final (clientEnd, serverEnd) = LoopbackConnection.pair();
+      // An earlier server, answering any hello with a four-field accept.
+      final sub = serverEnd.messages.listen((_) {
+        serverEnd.send(
+          Channel.reliable,
+          Uint8List.fromList([0x02, 0x05, 0x1e, 0x00, 0x00]),
+        );
+      });
+      final client = await connectSession(clientEnd, schemaHash: 0xabc);
+      expect(client.peerId, 5);
+      expect(client.resumeToken, isEmpty);
+      expect(client.resumed, isFalse);
+      await sub.cancel();
+      await client.close();
+    });
   });
 }
