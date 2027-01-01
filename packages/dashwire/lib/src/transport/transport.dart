@@ -5,8 +5,8 @@ import 'dart:typed_data';
 /// [reliable] payloads arrive exactly once, in order relative to other
 /// reliable payloads on the same connection. [unreliable] payloads may be
 /// dropped, duplicated, or reordered; transports whose wire is inherently
-/// reliable (WebSocket) happen to deliver them reliably, and callers must
-/// never depend on that.
+/// reliable (WebSocket) happen to deliver them reliably, and callers may
+/// depend on that only where [WireConnection.isLossless] is true.
 enum Channel { reliable, unreliable }
 
 /// A payload received from the remote end of a connection.
@@ -23,6 +23,13 @@ final class NetMessage {
 /// session concerns layered above; a raw connection just moves payloads.
 abstract interface class WireConnection {
   bool get isOpen;
+
+  /// Whether every payload arrives exactly once and in order on both
+  /// channels, as over a WebSocket or an in-process pair.
+  ///
+  /// A sender can then skip the redundancy a lossy wire needs and send each
+  /// [Channel.unreliable] payload once.
+  bool get isLossless;
 
   /// Queues [payload] for delivery on [channel].
   ///

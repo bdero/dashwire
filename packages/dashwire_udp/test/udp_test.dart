@@ -56,6 +56,7 @@ Future<void> _waitFor(
 void main() {
   test('connects and exchanges both channels', () async {
     final (client, remote, server) = await _pair();
+    expect(client.isLossless, isFalse);
     final atServer = remote.messages.take(2).toList();
     client.send(Channel.reliable, Uint8List.fromList([1]));
     client.send(Channel.unreliable, Uint8List.fromList([2]));

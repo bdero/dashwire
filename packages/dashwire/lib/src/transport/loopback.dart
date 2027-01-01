@@ -28,6 +28,9 @@ final class LoopbackConnection implements WireConnection {
   bool get isOpen => _open;
 
   @override
+  bool get isLossless => true;
+
+  @override
   Stream<NetMessage> get messages => _messages.stream;
 
   @override

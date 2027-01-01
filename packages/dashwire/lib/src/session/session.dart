@@ -62,6 +62,10 @@ final class Session {
   bool get isClient => _clock != null;
   bool get isOpen => _conn.isOpen;
 
+  /// Whether the connection under this session never loses, duplicates, or
+  /// reorders a payload. See [WireConnection.isLossless].
+  bool get isLossless => _conn.isLossless;
+
   /// App payloads received from the remote end.
   Stream<NetMessage> get appMessages => _app.stream;
 

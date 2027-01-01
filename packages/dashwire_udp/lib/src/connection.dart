@@ -116,6 +116,9 @@ final class UdpConnection implements WireConnection {
   bool get isOpen => _open;
 
   @override
+  bool get isLossless => false;
+
+  @override
   Stream<NetMessage> get messages => _messages.stream;
 
   @override
