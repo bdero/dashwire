@@ -25,6 +25,7 @@ final class Predictor<I, S> {
     required this.dt,
     required this.diverged,
     this.historyLength = 256,
+    this.sameResult,
   });
 
   final SimulateStep<I, S> step;
@@ -36,6 +37,18 @@ final class Predictor<I, S> {
 
   /// Most `(tick, input, state)` entries retained for replay.
   final int historyLength;
+
+  /// Turns on a determinism check of [step] when set.
+  ///
+  /// Each [advance] then runs [step] twice from the same state and input and
+  /// throws a [StateError] when this says the two results are not the same.
+  /// A step that reads anything besides its arguments (a clock, a random
+  /// source, a global) fails it, and so does one that changes the state it
+  /// was handed and returns a copy. Either also breaks replay. A step that
+  /// changes its state and returns that same object is not caught, since
+  /// both results are then one object. It doubles the cost of a tick, so
+  /// leave it null outside debugging.
+  final bool Function(S a, S b)? sameResult;
 
   final List<(int, I, S)> _history = [];
   late S _current;
@@ -72,7 +85,15 @@ final class Predictor<I, S> {
 
   /// Advances one predicted tick from [input] and returns the new state.
   S advance(int tick, I input) {
-    _current = step(_current, input, dt);
+    final before = _current;
+    _current = step(before, input, dt);
+    final same = sameResult;
+    if (same != null && !same(_current, step(before, input, dt))) {
+      throw StateError(
+        'step is not deterministic, tick $tick gave two results from the '
+        'same state and input',
+      );
+    }
     _currentTick = tick;
     _history.add((tick, input, _current));
     while (_history.length > historyLength) {
