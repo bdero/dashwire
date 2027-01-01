@@ -147,14 +147,22 @@ final class ReplicationHost implements ReplicaBinding {
   void attach(Session session) {
     final peer = _Peer(session, config);
     _peers[session.peerId] = peer;
+    // A client that resumed has the same peer id on a new session, so only
+    // this session's own entry is dropped.
+    void drop() {
+      if (identical(_peers[session.peerId], peer)) {
+        _peers.remove(session.peerId);
+      }
+    }
+
     session.appMessages.listen(
       (message) => _handleMessage(peer, message),
-      onDone: () => _peers.remove(session.peerId),
+      onDone: drop,
     );
     // Also drop the peer the moment the connection completes; done handlers
     // run in registration order, so a later-registered handler (a room's
     // leave callback despawning the player) never broadcasts to it.
-    session.done.whenComplete(() => _peers.remove(session.peerId));
+    session.done.whenComplete(drop);
   }
 
   /// Spawns [replica] under a fresh id (or [id], for hydration) owned by

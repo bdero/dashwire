@@ -182,4 +182,56 @@ void main() {
     expect(room.currentTick, greaterThan(5));
     await room.stop();
   });
+
+  test('a client that drops rejoins as the same peer and owner', () async {
+    late final Room room;
+    final events = <String>[];
+    room = Room(
+      registry: testRegistry(),
+      onJoin: (s) => events.add('join ${s.peerId} resumed=${s.resumed}'),
+      onLeave: (s) => events.add('leave ${s.peerId}'),
+    );
+
+    Future<(Session, ReplicationClient)> join({Uint8List? token}) async {
+      final (clientEnd, serverEnd) = LoopbackConnection.pair();
+      final admitted = room.admit(serverEnd);
+      final session = await connectSession(
+        clientEnd,
+        schemaHash: testRegistry().schemaHash,
+        resumeToken: token,
+        pingInterval: const Duration(seconds: 10),
+      );
+      await admitted;
+      return (
+        session,
+        ReplicationClient(registry: testRegistry(), session: session),
+      );
+    }
+
+    final (first, _) = await join();
+    // The room keeps this player across the drop.
+    final player = PlayerReplica();
+    room.host.spawn(player, owner: first.peerId);
+    player.secret.value = 42; // owner-only state
+    room.advance(1 / 30);
+    await _pump();
+
+    await first.close();
+    await _pump();
+    final (again, client) = await join(token: first.resumeToken);
+    room.advance(1 / 30);
+    await _pump();
+
+    expect(again.peerId, first.peerId);
+    expect(events, [
+      'join ${first.peerId} resumed=false',
+      'leave ${first.peerId}',
+      'join ${first.peerId} resumed=true',
+    ]);
+    // The new connection is sent the world again, and still owns its player.
+    final remote = client.replicas.values.single as PlayerReplica;
+    expect(remote.owner, again.peerId);
+    expect(remote.secret.value, 42);
+    await room.stop();
+  });
 }
