@@ -5,6 +5,7 @@
 - Input commands go once, with no redundant tail, over a lossless session (WebSocket, loopback).
 - **Behavior change.** A connection's last input now stands in for missing ticks for 150 ms (`HostConfig.inputHold`), not forever. After that `consumeInput` returns null until a new input arrives, so a stalled player stops acting on its last command. `ServerInputBuffer.maxHoldTicks` is the same limit in ticks.
 - `ReplicaRegistry.schemaParts` holds a hash per field and rpc. `Room` sends it with a schema rejection, so a client that passes its own to `connectSession` gets an error naming the type and field that differ.
+- `Predictor.sameResult` turns on a determinism check that runs `step` twice each tick and throws when the two results differ.
 
 ## 0.2.1
 
