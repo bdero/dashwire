@@ -358,6 +358,7 @@ final class ReplicaRegistry {
   final Map<int, Replica Function()> _factories = {};
   final Map<int, String> _typeKeys = {};
   final List<String> _schemaLines = [];
+  final Map<String, Map<String, int>> _schemaParts = {};
 
   /// Registers a replica type. The factory must produce a fully-declared
   /// instance (all fields/rpcs registered in its constructor).
@@ -371,18 +372,26 @@ final class ReplicaRegistry {
     _factories[typeId] = create;
     _typeKeys[typeId] = key;
     final line = StringBuffer(key);
+    final parts = <String, int>{};
     for (final f in prototype.fields) {
-      line.write(
-        '|${f.name}:${f.codecId}:${f.mode.index}${f.write.index}${f.read.index}',
-      );
+      final shape =
+          '${f.codecId}:${f.mode.index}${f.write.index}${f.read.index}';
+      line.write('|${f.name}:$shape');
+      parts[f.name] = fnv1a32(shape);
     }
     for (final r in prototype.rpcs) {
-      line.write(
-        '|rpc.${r.name}:${r.codec.id}:${r.to.index}${r.delivery.index}',
-      );
+      final shape = '${r.codec.id}:${r.to.index}${r.delivery.index}';
+      line.write('|rpc.${r.name}:$shape');
+      parts['rpc.${r.name}'] = fnv1a32(shape);
     }
     _schemaLines.add(line.toString());
+    _schemaParts[key] = parts;
   }
+
+  /// The schema behind [schemaHash] as a hash per field and rpc of each
+  /// type. Pass it with the hash at handshake, so a mismatch names the type
+  /// and field that differ.
+  Map<String, Map<String, int>> get schemaParts => _schemaParts;
 
   /// Hash of every registered type's full field/rpc schema, order
   /// independent. Exchange at handshake; a mismatch means the builds

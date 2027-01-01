@@ -4,6 +4,11 @@
 /// caller chose.
 library;
 
+import 'dart:typed_data';
+
+import '../wire/byte_reader.dart';
+import '../wire/byte_writer.dart';
+
 /// Frame kind, the first byte of every session payload.
 abstract final class FrameKind {
   /// Client hello, varint protocol version, u32 schema hash, token bytes.
@@ -12,7 +17,10 @@ abstract final class FrameKind {
   /// Server accept, varint peer id, tick rate, server tick, server micros.
   static const int accept = 2;
 
-  /// Server reject, u8 [RejectCode], reason string.
+  /// Server reject, u8 [RejectCode], reason string, then the server's schema
+  /// parts when it has any to name what a mismatched client differs in, a
+  /// varint group count, and per group its name, a varint member count, and
+  /// each member's name and u32 hash.
   static const int reject = 3;
 
   /// varint client-send micros.
@@ -33,3 +41,82 @@ abstract final class RejectCode {
 
 /// Session protocol version, bumped on any frame-layout change.
 const int protocolVersion = 1;
+
+/// A schema broken into named groups of named hashes, a replica type and its
+/// fields say, so two ends whose schemas differ can say where.
+typedef SchemaParts = Map<String, Map<String, int>>;
+
+/// Encodes a [FrameKind.reject] frame. Groups and members go in name order,
+/// so equal parts always encode to the same bytes.
+Uint8List encodeReject(int code, String reason, SchemaParts parts) {
+  final w = ByteWriter(64)
+    ..writeU8(FrameKind.reject)
+    ..writeU8(code)
+    ..writeString(reason);
+  if (parts.isEmpty) return w.toBytes();
+  w.writeVarUint(parts.length);
+  for (final group in parts.keys.toList()..sort()) {
+    final members = parts[group]!;
+    w
+      ..writeString(group)
+      ..writeVarUint(members.length);
+    for (final member in members.keys.toList()..sort()) {
+      w
+        ..writeString(member)
+        ..writeU32(members[member]!);
+    }
+  }
+  return w.toBytes();
+}
+
+/// Reads the parts that may follow a reject frame's reason. Empty when the
+/// server sent none.
+SchemaParts readRejectParts(ByteReader r) {
+  final parts = <String, Map<String, int>>{};
+  if (r.remaining == 0) return parts;
+  final groups = r.readVarUint();
+  for (var g = 0; g < groups; g++) {
+    final name = r.readString();
+    final members = <String, int>{};
+    final count = r.readVarUint();
+    for (var m = 0; m < count; m++) {
+      final member = r.readString();
+      members[member] = r.readU32();
+    }
+    parts[name] = members;
+  }
+  return parts;
+}
+
+/// Where [local] and [remote] disagree, one phrase each, in name order. A
+/// group missing from one end is named once, without its members.
+List<String> describeSchemaDifferences(SchemaParts local, SchemaParts remote) {
+  final out = <String>[];
+  final groups = {...local.keys, ...remote.keys}.toList()..sort();
+  for (final group in groups) {
+    final mine = local[group];
+    final theirs = remote[group];
+    if (mine == null) {
+      out.add("'$group' is only on the server");
+      continue;
+    }
+    if (theirs == null) {
+      out.add("'$group' is only on this client");
+      continue;
+    }
+    final members = {...mine.keys, ...theirs.keys}.toList()..sort();
+    for (final member in members) {
+      final a = mine[member];
+      final b = theirs[member];
+      if (a == b) continue;
+      if (a == null) {
+        out.add("'$group.$member' is only on the server");
+      } else if (b == null) {
+        out.add("'$group.$member' is only on this client");
+      } else {
+        out.add("'$group.$member' differs");
+      }
+    }
+  }
+  return out;
+}

@@ -23,6 +23,7 @@ final class Room {
     _loop = TickLoop(tickRate: tickRate);
     _listener = SessionListener(
       schemaHash: registry.schemaHash,
+      schemaParts: registry.schemaParts,
       tickRate: tickRate,
       currentTick: () => _loop.tick,
       verifyToken: verifyToken,
